@@ -607,7 +607,7 @@
       }
     }
 
-    async function start() {
+    async function start(fromGesture = false) {
       if (running || starting || permissionDenied) return false;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         return false;
@@ -643,7 +643,11 @@
         return true;
       } catch (err) {
         const name = err && err.name ? err.name : "";
-        if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "NotFoundError" || name === "DevicesNotFoundError") {
+        const missingDevice = name === "NotFoundError" || name === "DevicesNotFoundError";
+        const denied = name === "NotAllowedError" || name === "PermissionDeniedError";
+        // A page-load request can be rejected before the user can answer.
+        // Keep the next explicit click or tap able to ask again.
+        if (missingDevice || (denied && fromGesture)) {
           permissionDenied = true;
           awaitingUserGesture = false;
         } else {
@@ -685,12 +689,13 @@
         return false;
       }
       permissionDenied = false;
-      return start();
+      awaitingUserGesture = false;
+      return start(true);
     }
 
     function onUserGesture() {
-      if (awaitingUserGesture && !running && !starting && !permissionDenied) {
-        start();
+      if (!running && !starting && !permissionDenied) {
+        start(true);
       }
     }
 

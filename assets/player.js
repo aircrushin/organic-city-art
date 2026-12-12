@@ -1326,7 +1326,8 @@
       secondaryHand.active += ((secondaryHand.isInside ? 1 : 0) - secondaryHand.active) * (1 - Math.exp(-dtSec * 6));
       secondaryHand.hold += ((secondaryHand.isDown ? 1 : 0) - secondaryHand.hold) * (1 - Math.exp(-dtSec * 7));
 
-      // Gentle organic parallax steering as pointer explores the painting
+      const rabbit = window.rabbitController;
+      const ride = rabbit?.update(dtSec, playing, speed);
       if (pointer.isInside) {
         const parallaxStrength = pointer.isDown ? 0.088 : 0.036;
         targetPanX = (0.5 - pointer.x) * baseWidth * parallaxStrength;
@@ -1335,6 +1336,7 @@
         targetPanX = 0;
         targetPanY = 0;
       }
+      if (ride) targetPanX = -ride.pan * baseWidth;
       const panEase = 1 - Math.exp(-dtSec * 4.5);
       panX += (targetPanX - panX) * panEase;
       panY += (targetPanY - panY) * panEase;
@@ -1361,7 +1363,8 @@
       } else if (directions.down && keyboardMovementEnabled) {
         deltaPosition -= stepUnit * 10;
       } else if (playing) {
-        deltaPosition += (stepUnit / 8) * speed * timeDilation;
+        deltaPosition += ride?.delta ?? (stepUnit / 8) * speed * timeDilation;
+        if (ride) warpEnergy = Math.max(warpEnergy, ride.warp);
       }
 
       preloadTiles(deltaPosition);
@@ -1428,6 +1431,7 @@
         spawnSpores(rx, ry, sample, 1, 0.25, "mixed");
       }
 
+      if (ride) rabbit.draw(dtSec, actualDelta, samplePaintingAtNormalized(0.5 + ride.pan * 3, 0.71));
       const zoomFactor = Math.pow(2, actualDelta);
       updateAndDrawOverlay(dtSec, zoomFactor);
 
@@ -1497,6 +1501,7 @@
     let lastMoveSampleAt = 0;
     let lastSecondarySampleAt = 0;
     function applyPrimaryNormalizedMove(nx, ny) {
+      window.rabbitController?.move(nx, ny);
       const moveDist = Math.hypot(nx - pointer.targetX, ny - pointer.targetY);
       pointer.targetX = nx;
       pointer.targetY = ny;
@@ -1533,16 +1538,16 @@
     }
 
     function onPointerMove(clientX, clientY) {
+      if (handDrivingPointer) releaseHand();
       lastDirectPointerAt = performance.now();
-      handDrivingPointer = false;
       const nx = clamp(clientX / Math.max(viewportWidth, 1), 0, 1);
       const ny = clamp(clientY / Math.max(viewportHeight, 1), 0, 1);
       applyPrimaryNormalizedMove(nx, ny);
     }
 
     function onPointerDown(clientX, clientY, isSecondary = false) {
+      if (handDrivingPointer) releaseHand();
       lastDirectPointerAt = performance.now();
-      handDrivingPointer = false;
       const nx = clamp(clientX / Math.max(viewportWidth, 1), 0, 1);
       const ny = clamp(clientY / Math.max(viewportHeight, 1), 0, 1);
       pointer.targetX = nx;
@@ -1553,6 +1558,8 @@
         addRipple(nx, ny, -1.25);
         wheelNudge -= 280;
       } else {
+        window.rabbitController?.move(nx, ny);
+        window.rabbitController?.press();
         directPointerDown = true;
         pointer.isDown = true;
         pointer.holdDuration = 0;
@@ -1561,6 +1568,8 @@
     }
 
     function onPointerUp() {
+      if (!directPointerDown) return;
+      window.rabbitController?.release();
       directPointerDown = false;
       if (pointer.isDown && pointer.holdDuration > 0.34) {
         const power = clamp(1.15 + pointer.holdDuration * 0.65, 1.2, 2.2);
@@ -1571,6 +1580,8 @@
     }
 
     function onPointerLeave() {
+      if (handDrivingPointer) return;
+      window.rabbitController?.cancel();
       directPointerDown = false;
       pointer.isInside = false;
       pointer.isDown = false;
@@ -1636,9 +1647,11 @@
       applyPrimaryNormalizedMove(nx, ny);
       const nextHolding = Boolean(state.holding);
       if (nextHolding && !pointer.isDown) {
+        window.rabbitController?.press();
         pointer.isDown = true;
         pointer.holdDuration = 0;
       } else if (!nextHolding && pointer.isDown) {
+        window.rabbitController?.release();
         pointer.isDown = false;
         pointer.holdDuration = 0;
       }
@@ -1652,6 +1665,7 @@
       }
       if (!handDrivingPointer) return;
       handDrivingPointer = false;
+      window.rabbitController?.cancel();
       if (!directPointerDown && performance.now() - lastDirectPointerAt > 1400) {
         pointer.isInside = false;
         pointer.isDown = false;
@@ -1679,6 +1693,7 @@
       },
       setPlaying(nextPlaying) {
         playing = Boolean(nextPlaying);
+        if (!playing) window.rabbitController?.cancel();
       },
       onPointerMove,
       onPointerDown,
@@ -1698,6 +1713,7 @@
         wheelNudge += deltaY;
       },
       touch(deltaY) {
+        if (window.rabbitController?.getState().ready) return;
         touching = true;
         touchVelocity = Math.max(-200, Math.min(200, deltaY));
       },
@@ -1710,6 +1726,32 @@
   function attachCanvasControls(player, canvas, config, audio, cameraController) {
     let wakeLock = null;
     let lastTouchY = null;
+    let soundControl = null;
+
+    function syncSoundControl() {
+      if (!soundControl || !audio) return;
+      const enabled = audio.isEnabled();
+      soundControl.setAttribute("aria-pressed", String(enabled));
+      soundControl.setAttribute("aria-label", enabled ? "Mute sound" : "Enable sound");
+      soundControl.querySelector(".sound-label").textContent = enabled ? "Sound on" : "Sound off";
+      soundControl.querySelector(".sound-glyph").textContent = enabled ? "◒" : "◌";
+    }
+
+    if (audio) {
+      soundControl = document.createElement("button");
+      soundControl.type = "button";
+      soundControl.className = "sound-control";
+      soundControl.setAttribute("aria-pressed", "true");
+      soundControl.innerHTML = '<span class="sound-glyph" aria-hidden="true">◒</span><span class="sound-label">Sound on</span>';
+      soundControl.addEventListener("pointerdown", (event) => event.stopPropagation());
+      soundControl.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        audio.setEnabled(!audio.isEnabled());
+        syncSoundControl();
+      });
+      document.body.appendChild(soundControl);
+    }
 
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", "Interactive infinitely zooming painting.");
@@ -1730,12 +1772,16 @@
         return;
       }
       if (event.button !== 0 && event.pointerType === "mouse") return;
+      if (!event.isPrimary) return;
+      if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
       player.onPointerDown(event.clientX, event.clientY, false);
     });
 
-    window.addEventListener("pointerup", () => {
-      player.onPointerUp();
+    window.addEventListener("pointerup", event => {
+      if (event.isPrimary && event.button === 0) player.onPointerUp();
     });
+    canvas.addEventListener("pointercancel", player.onPointerLeave);
+    window.addEventListener("blur", () => { player.releaseHand(); player.onPointerLeave(); });
 
     canvas.addEventListener("pointerleave", () => {
       player.onPointerLeave();
@@ -1750,6 +1796,7 @@
       } else if (event.key === "m" || event.key === "M") {
         if (audio) {
           audio.setEnabled(!audio.isEnabled());
+          syncSoundControl();
         }
       } else if (event.key === "f" || event.key === "F") {
         toggleFullscreen();
