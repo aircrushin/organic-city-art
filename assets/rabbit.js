@@ -21,6 +21,7 @@
   let glowSprite  = null;
   let ringPoints  = null;
   let ringPositions = null;
+  let rabbitPointLight = null;
 
   let state = "listen";
   let chargeLevel = 0.0;
@@ -52,11 +53,28 @@
     camera = new THREE_mod.OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
     camera.position.z = 5;
 
-    // Ambient + electric point light
-    const ambient = new THREE_mod.AmbientLight(0xffffff, 0.6);
+    // Key light — warm white from upper-left, creates strong highlight
+    const keyLight = new THREE_mod.DirectionalLight(0xffffff, 3.2);
+    keyLight.position.set(-2.5, 3.5, 4);
+    scene.add(keyLight);
+
+    // Fill light — cool electric blue from right, defines the colour identity
+    const fillLight = new THREE_mod.DirectionalLight(0x60e0ff, 1.8);
+    fillLight.position.set(3, 1, 2);
+    scene.add(fillLight);
+
+    // Rim / back light — bright cyan from behind, separates silhouette
+    const rimLight = new THREE_mod.DirectionalLight(0x00ffee, 2.4);
+    rimLight.position.set(0.5, -1.5, -3);
+    scene.add(rimLight);
+
+    // Soft ambient so shadows aren't pure black
+    const ambient = new THREE_mod.AmbientLight(0x0a0a1a, 1.0);
     scene.add(ambient);
-    const pointLight = new THREE_mod.PointLight(HEX_BASE, 2.4, 6);
-    scene.add(pointLight);
+
+    // Point light that follows the rabbit for inner glow
+    rabbitPointLight = new THREE_mod.PointLight(0x00C8FF, 1.2, 2.5);
+    scene.add(rabbitPointLight);
 
     // Soft glow sprite behind model
     const spriteGeo = new THREE_mod.PlaneGeometry(0.9, 0.9);
@@ -91,20 +109,39 @@
     rabbitRoot = new THREE_mod.Group();
     gltf.scene.traverse(function (child) {
       if (child.isMesh) {
-        const geo  = child.geometry.clone();
-        emissiveMat = new THREE_mod.MeshStandardMaterial({
-          color: HEX_BASE,
-          emissive: new THREE_mod.Color(HEX_BASE),
-          emissiveIntensity: 0.9,
-          metalness: 0.2,
-          roughness: 0.35,
-          transparent: true,
-          opacity: 0.95,
+        const geo = child.geometry.clone();
+        // Recompute normals for proper lighting
+        geo.computeVertexNormals();
+
+        // Main body — Phong so direct lights drive the blue visibly without IBL
+        emissiveMat = new THREE_mod.MeshPhongMaterial({
+          color: new THREE_mod.Color(0x0088ee),
+          emissive: new THREE_mod.Color(0x0033aa),
+          emissiveIntensity: 1.0,
+          specular: new THREE_mod.Color(0x88ddff),
+          shininess: 120,
+          transparent: false,
+          opacity: 1.0,
           depthWrite: true,
         });
         const mesh = new THREE_mod.Mesh(geo, emissiveMat);
+        mesh.castShadow = false;
         mesh.renderOrder = 1;
         rabbitRoot.add(mesh);
+
+        // Rim outline — wider, brighter electric cyan
+        const rimGeo = geo.clone();
+        const rimMat = new THREE_mod.MeshBasicMaterial({
+          color: new THREE_mod.Color(0x00f0ff),
+          side: THREE_mod.BackSide,
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+        });
+        const rimMesh = new THREE_mod.Mesh(rimGeo, rimMat);
+        rimMesh.scale.setScalar(1.07);
+        rimMesh.renderOrder = 0;
+        rabbitRoot.add(rimMesh);
       }
     });
 
@@ -121,7 +158,7 @@
       rabbitRoot._baseScale = BASE_SCALE;
     }
 
-    // Rotate to face camera (model is .obj so Y-up, may need -90° on X)
+    // Rotate to face camera
     rabbitRoot.rotation.y = Math.PI;
     scene.add(rabbitRoot);
   }
@@ -242,17 +279,24 @@
       bs
     );
 
+    // Update point light to follow rabbit
+    if (rabbitPointLight) {
+      rabbitPointLight.position.set(wp.x, wp.y + bob, 1.5);
+      rabbitPointLight.intensity = 0.8 + chargeLevel * 2.0;
+      rabbitPointLight.color.set(chargeLevel > 0.5 ? 0xaaeeff : 0x00C8FF);
+    }
+
     // --- Emissive material colour ---
     const sleepFade  = state === "sleep" ? clamp(1 - (idle - SLEEP_AFTER_MS) / 1200, 0, 1) : 1;
-    const baseCol    = new THREE_mod.Color(HEX_BASE);
-    const chargeCol  = new THREE_mod.Color(HEX_CHARGE);
-    const sleepCol   = new THREE_mod.Color(HEX_SLEEP);
+    const baseCol    = new THREE_mod.Color(0x0088ee);
+    const chargeCol  = new THREE_mod.Color(0x88eeff);
+    const sleepCol   = new THREE_mod.Color(0x002244);
     const curCol     = state === "sleep"
       ? sleepCol
       : baseCol.clone().lerp(chargeCol, chargeLevel);
-    emissiveMat.emissive.copy(curCol);
-    emissiveMat.emissiveIntensity = (1.4 + chargeLevel * 2.2 + Math.sin(ts * 0.003) * 0.12) * sleepFade;
-    emissiveMat.opacity = clamp(0.1 + sleepFade * 0.88, 0.1, 0.98);
+    emissiveMat.color.copy(curCol);
+    emissiveMat.emissive.copy(curCol.clone().multiplyScalar(0.5));
+    emissiveMat.emissiveIntensity = (1.0 + chargeLevel * 2.5 + Math.sin(ts * 0.003) * 0.1) * sleepFade;
 
     // --- Glow sprite ---
     glowSprite.position.set(wp.x, wp.y + bob, -0.1);
