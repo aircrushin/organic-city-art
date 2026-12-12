@@ -59,27 +59,30 @@ function fitRig(model) {
   return { bones: Object.fromEntries(bones.map(b => [b.name, b])), uniforms: mesh.material.uniforms };
 }
 
-function pose(b, m, lift, run, squash) {
-  const phase = 2 * Math.PI * m.stride;
-  const reach = Math.cos(phase) * run;
-  const breath = Math.sin(m.time * 2.35);
+function pose(b, m, phase, lift, run, squash) {
+  const stretch = Math.cos(phase - 2.35) * run;
+  const breath = Math.sin(m.time * 2.35) * (1 - 0.8 * run);
   const crouch = m.charge + squash;
-  b.Spine.rotation.z = -0.1 * reach + 0.12 * crouch - 0.24 * m.rest;
-  b.Chest.rotation.z = 0.16 * reach + 0.025 * breath - 0.12 * lift;
-  b.Head.rotation.y = -0.32 * m.steer + m.rest * (1.1 + 0.25 * Math.sin(m.time));
-  b.Head.rotation.z = -0.08 * reach - 0.24 * crouch + 0.04 * breath;
-  b.Tail.rotation.z = 0.24 * Math.sin(phase - 0.9) * run - 0.4 * lift + 0.12 * breath;
+  b.Spine.rotation.z = 0.09 * run - 0.08 * stretch + 0.12 * crouch - 0.24 * m.rest;
+  b.Chest.rotation.z = 0.1 * stretch + 0.025 * breath - 0.12 * lift;
+  const gaze = (1 - m.rest) * (m.reduced ? 0.5 : 1);
+  b.Head.rotation.y = -0.32 * m.steer + m.rest * (1.1 + 0.25 * Math.sin(m.time)) - 0.85 * m.gazeX * gaze;
+  b.Head.rotation.z = 0.08 * run - 0.02 * stretch - 0.24 * crouch + 0.04 * breath + 0.24 * m.gazeY * gaze;
+  b.Tail.rotation.z = -0.27 * run + 0.08 * stretch - 0.4 * lift + 0.12 * breath;
   for (const [side, sign] of [['L', 1], ['R', -1]]) {
-    const p = phase + 0.22 * sign;
-    const swing = Math.sin(p) * run;
-    b['FrontLeg_' + side].rotation.z = -0.57 * swing - 0.74 * lift + 0.22 * crouch;
-    b['BackLeg_' + side].rotation.z = 0.62 * swing + 0.47 * lift - 0.4 * crouch;
-    b['FrontFoot_' + side].rotation.z = 0.58 * Math.max(0, swing) - 0.26 * lift;
-    b['BackFoot_' + side].rotation.z = -0.65 * Math.max(0, -swing) + 0.5 * lift;
+    // Hind paws plant at the stride boundary. Forepaws reach later, then
+    // fold under the chest as the haunches gather for the next push.
+    const p = phase + 0.14 * sign;
+    const drive = Math.cos(p - 2.05);
+    const reach = Math.cos(p - 2.75);
+    b['BackLeg_' + side].rotation.z = run * (0.71 * drive - 0.17) + 0.47 * lift - 0.4 * crouch;
+    b['BackFoot_' + side].rotation.z = run * (0.42 + 0.44 * Math.cos(p - 2.62)) + 0.5 * lift;
+    b['FrontLeg_' + side].rotation.z = -run * (0.64 * reach + 0.23) - 0.74 * lift + 0.22 * crouch;
+    b['FrontFoot_' + side].rotation.z = run * (0.28 + 0.55 * Math.cos(p - 0.72)) - 0.26 * lift;
     const flick = Math.pow(Math.max(0, Math.sin(2.1 * m.time + sign * 1.7)), 22);
     const ear = b['Ear_' + side];
-    ear.rotation.z = 0.16 - 0.12 * run - 0.39 * crouch - 0.54 * lift + 0.14 * Math.sin(p - 0.9) * run;
-    ear.rotation.x = sign * (0.045 * breath + 0.14 * flick - 0.22 * crouch) - 0.17 * m.steer;
+    ear.rotation.z = 0.16 - run * (0.86 + 0.07 * Math.min(2, m.pace) + 0.06 * Math.cos(p - 3)) - 0.39 * crouch - 0.54 * lift;
+    ear.rotation.x = sign * (0.045 * breath + 0.14 * flick * (1 - run) - 0.22 * crouch - 0.12 * run) - 0.17 * m.steer;
   }
 }
 
@@ -113,15 +116,18 @@ export async function createView() {
     const squash = 0.7 * Math.sin(m.impact * Math.PI);
     const desired = Math.min(1, Math.abs(m.distance) / Math.max(0.001, dt) * 4);
     run += (desired * (1 - m.charge) * (1 - m.rest) * (1 - lift) * amount - run) * (1 - Math.exp(-dt * 12));
-    pose(bones, m, lift, run, squash);
+    const phase = 2 * Math.PI * m.stride;
+    pose(bones, m, phase, lift, run, squash);
     const lateral = Math.min(2.3, camera.aspect * 1.45);
     const x = lateral * m.steer;
-    const hop = run * 0.16 * (0.5 - 0.5 * Math.cos(2 * Math.PI * m.stride));
-    const height = hop + amount * (0.67 * lift + 0.57 * m.warp);
-    const scaleY = 1 - 0.18 * (m.charge + squash) - 0.14 * m.rest;
+    const extension = 0.5 + 0.5 * Math.cos(phase - 2.35);
+    const height = run * 0.065 * extension + amount * (0.67 * lift + 0.57 * m.warp);
+    const scaleY = 1 - 0.1 * run - 0.18 * (m.charge + squash) - 0.14 * m.rest;
     rabbit.position.set(x, height + 0.9 * scaleY, -amount * (0.3 * lift + 2.3 * m.warp));
-    rabbit.scale.set(1 + 0.14 * lift, scaleY, 1.06);
-    rabbit.rotation.set(-0.18 * m.steer, -Math.PI / 2 - 0.48 * m.steer + 0.25 + 0.64 * m.rest, 0, 'YXZ');
+    rabbit.scale.set(1 + run * (0.06 + 0.08 * extension) + 0.14 * lift, scaleY, 1.06);
+    const profile = 0.32 * amount * (1 - m.rest) * (1 - Math.abs(m.steer));
+    const yaw = 0.25 + profile + 0.64 * m.rest - 0.48 * m.steer;
+    rabbit.rotation.set(-0.18 * m.steer, -Math.PI / 2 + yaw, 0, 'YXZ');
     const followX = lateral * 0.44 * m.follow;
     camera.fov = 40 + amount * (6 * m.warp - 3 * m.charge + 2 * (m.pace - 1));
     camera.position.set(followX, 2.5, 7.8 + amount * (0.6 * m.warp - 0.58 * m.charge));

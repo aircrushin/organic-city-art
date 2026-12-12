@@ -1501,7 +1501,8 @@
     let lastMoveSampleAt = 0;
     let lastSecondarySampleAt = 0;
     function applyPrimaryNormalizedMove(nx, ny) {
-      window.rabbitController?.move(nx, ny);
+      if (handDrivingPointer) window.rabbitController?.lookAtHand(nx, ny);
+      else window.rabbitController?.move(nx, ny);
       const moveDist = Math.hypot(nx - pointer.targetX, ny - pointer.targetY);
       pointer.targetX = nx;
       pointer.targetY = ny;
@@ -1798,8 +1799,10 @@
           audio.setEnabled(!audio.isEnabled());
           syncSoundControl();
         }
-      } else if (event.key === "f" || event.key === "F") {
-        toggleFullscreen();
+      } else if (["e", "E", "f", "F"].includes(event.key)) {
+        if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          toggleFullscreen();
+        }
       } else if (event.key === "r" || event.key === "R") {
         if (audio) audio.unlock();
         player.triggerPulse(0.5, 0.5, true);
