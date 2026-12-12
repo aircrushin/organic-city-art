@@ -98,7 +98,7 @@
       if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
       if (music && music.paused) {
         musicGain.gain.setValueAtTime(0, audioCtx.currentTime);
-        smooth(musicGain.gain, 0.06, 0.65);
+        smooth(musicGain.gain, 0.36, 0.35);
         music.play().catch((error) => {
           if (error.name !== "AbortError" && error.name !== "NotAllowedError") {
             console.warn("Background music unavailable", error);
@@ -117,7 +117,7 @@
         if (musicDuck) {
           const gain = musicDuck.gain;
           gain.cancelScheduledValues(start);
-          gain.setTargetAtTime(0.84, start, 0.02);
+          gain.setTargetAtTime(0.92, start, 0.02);
           gain.setTargetAtTime(1, start + 0.16, 0.22);
         }
       }
