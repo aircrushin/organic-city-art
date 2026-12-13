@@ -115,7 +115,10 @@
     m.distance = delta;
     const stride = m.stride;
     const rate = Math.min(3.1, Math.sqrt(Math.abs(delta) / Math.max(dt, 0.001)) * 3.3);
-    m.stride += dt * rate * (m.flight ? 0.12 : 1);
+    // Hold the approach during take-off, then resume the gait at forefoot
+    // contact. The next hind contact ticks the same clock as the footfall.
+    if (m.impact === 1) m.stride = Math.floor(stride) + .68;
+    else if (!m.flight) m.stride += dt * rate;
     if (Math.floor(stride) !== Math.floor(m.stride) && m.state === 'run' && !m.reduced) {
       window.organicAudio?.rabbitFootfall?.(m.steer);
     }

@@ -58,7 +58,7 @@
     }
 
     const isFileProtocol = window.location.protocol === "file:";
-    const gl = isFileProtocol ? null : canvas.getContext("webgl2");
+    const gl = isFileProtocol ? null : canvas.getContext("webgl2", { antialias: false, depth: false });
     const renderer = gl ? "webgl" : "canvas";
     let ctx2d = null;
     const overlayCtx = overlayCanvas ? overlayCanvas.getContext("2d") : null;
@@ -118,7 +118,7 @@
     const preloadBehind = 1;
     const preloadAheadMin = 2;
     const preloadAheadMax = 6;
-    let devicePixelRatioValue = 1;
+    let overlayRatio = 1;
     let tiles = [];
     const bodyElement = document.body;
 
@@ -398,8 +398,10 @@
             if (tr.z > 0.01) {
               vec2 td = screenUv - tr.xy;
               vec2 ta = vec2(td.x * aspect, td.y);
-              float dist = length(ta);
-              float falloff = exp(-dist * dist * 48.0) * tr.z;
+              float d2 = dot(ta, ta);
+              if (d2 > 0.25) continue; // Gaussian weight below exp(-12).
+              float dist = sqrt(d2);
+              float falloff = exp(-d2 * 48.0) * tr.z;
               vec2 tDir = dist > 0.0001 ? ta / dist : vec2(0.0, 1.0);
               vec2 tTan = vec2(-tDir.y, tDir.x);
               float amp = 0.0145 * tr.w;
@@ -423,6 +425,8 @@
               float waveRadius = dirSign > 0.0 ? (rp.z * 0.58) : max(0.0, 0.52 - rp.z * 0.54);
               float bandWidth = 0.048 + rp.z * 0.052;
               float ringDelta = dist - waveRadius;
+              // Outside both wave fronts the Gaussian tails are negligible.
+              if (ringDelta > 3.5 * bandWidth || dist < waveRadius * 0.72 - 3.5 * bandWidth) continue;
               float envelope = exp(-(ringDelta * ringDelta) / (bandWidth * bandWidth)) * strength;
               float echoDelta = dist - waveRadius * 0.72;
               float echoEnv = exp(-(echoDelta * echoDelta) / (bandWidth * bandWidth * 0.65)) * strength * 0.48;
@@ -982,7 +986,7 @@
 
     function updateAndDrawOverlay(dtSec, zoomFactor) {
       if (!overlayCtx || !overlayCanvas) return;
-      overlayCtx.setTransform(devicePixelRatioValue, 0, 0, devicePixelRatioValue, 0, 0);
+      overlayCtx.setTransform(overlayCanvas.width / viewportWidth, 0, 0, overlayCanvas.height / viewportHeight, 0, 0);
       overlayCtx.clearRect(0, 0, viewportWidth, viewportHeight);
       overlayCtx.globalCompositeOperation = "lighter";
 
@@ -1353,9 +1357,13 @@
       }
       warpEnergy *= Math.pow(0.06, dtSec);
       if (touchVelocity !== 0) {
-        deltaPosition += touchVelocity / 2000;
+        // Integrate the original 60 Hz impulse over the elapsed frame interval.
+        const frames = dtSec * 60;
+        const decay = Math.pow(0.9, frames);
+        deltaPosition += touchVelocity / 2000 * (touching ? frames : (1 - decay) / 0.1);
         if (!touching) {
-          touchVelocity *= 0.9;
+          touchVelocity *= decay;
+          if (Math.abs(touchVelocity) < 0.001) touchVelocity = 0;
         }
       }
       if (directions.up && keyboardMovementEnabled) {
@@ -1443,14 +1451,16 @@
     }
 
     function syncCanvasResolution() {
-      canvas.width = canvasWidth;
-      canvas.height = canvasHeight;
-      if (overlayCanvas) {
-        overlayCanvas.width = canvasWidth;
-        overlayCanvas.height = canvasHeight;
+      if (canvas.width !== canvasWidth || canvas.height !== canvasHeight) {
+        canvas.width = canvasWidth;
+        canvas.height = canvasHeight;
+        if (renderer === "webgl") resizeCompositeFramebuffer();
       }
-      if (renderer === "webgl") {
-        resizeCompositeFramebuffer();
+      if (overlayCanvas) {
+        const w = Math.max(1, Math.round(viewportWidth * overlayRatio));
+        const h = Math.max(1, Math.round(viewportHeight * overlayRatio));
+        if (overlayCanvas.width !== w) overlayCanvas.width = w;
+        if (overlayCanvas.height !== h) overlayCanvas.height = h;
       }
     }
 
@@ -1467,11 +1477,15 @@
     const debouncedSyncResolution = debounce(syncCanvasResolution, 200);
 
     function updateLayout() {
-      devicePixelRatioValue = window.devicePixelRatio !== undefined ? window.devicePixelRatio : 1;
-      viewportWidth = window.innerWidth;
-      viewportHeight = window.innerHeight;
-      canvasWidth = viewportWidth * devicePixelRatioValue;
-      canvasHeight = viewportHeight * devicePixelRatioValue;
+      viewportWidth = Math.max(1, window.innerWidth);
+      viewportHeight = Math.max(1, window.innerHeight);
+      const pixels = viewportWidth * viewportHeight;
+      const dpr = window.devicePixelRatio || 1;
+      // Budget full-screen shader passes separately from the softer particle layer.
+      const paintRatio = Math.min(dpr, Math.sqrt(3200000 / pixels));
+      overlayRatio = Math.min(dpr, Math.sqrt(2000000 / pixels));
+      canvasWidth = Math.max(1, Math.round(viewportWidth * paintRatio));
+      canvasHeight = Math.max(1, Math.round(viewportHeight * paintRatio));
       centerX = canvasWidth / 2;
       centerY = canvasHeight / 2;
       if (imageWidth && imageHeight) {

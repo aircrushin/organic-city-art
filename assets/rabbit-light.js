@@ -2,14 +2,19 @@ import * as T from './three.module.js';
 
 export function crystal() {
   return new T.ShaderMaterial({
-    uniforms: { env: { value: new T.Color(0x7552ab) }, time: { value: 0 },
-      rest: { value: 0 }, charge: { value: 0 }, warp: { value: 0 } },
+    vertexColors: true,
+    uniforms: {
+      painting: { value: null }, cropUV: { value: new T.Vector4() }, focalLength: { value: 0 },
+      env: { value: new T.Color(0x7552ab) }, time: { value: 0 },
+      rest: { value: 0 }, charge: { value: 0 }, warp: { value: 0 }
+    },
     vertexShader: `
       #include <common>
       #include <skinning_pars_vertex>
-      varying vec3 p, n, eye;
+      varying vec3 p, n, eye, coat;
       void main(){
         p = position;
+        coat = color;
         #include <beginnormal_vertex>
         #include <skinbase_vertex>
         #include <skinnormal_vertex>
@@ -21,25 +26,111 @@ export function crystal() {
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
-      varying vec3 p,n,eye;
-      uniform float time,charge,warp,rest;
+      varying vec3 p,n,eye,coat;
+      uniform float time,charge,warp,rest,focalLength;
       uniform vec3 env;
+      uniform sampler2D painting;
+      uniform vec4 cropUV;
+
+      // The painting is in linear light after sRGB texture decoding. Keep the
+      // slow ambient swatch as a fallback when there is no live canvas.
+      vec3 artwork(vec2 uv, float blur) {
+        if (focalLength == 0.) return env;
+        return texture2D(painting, uv, blur).rgb;
+      }
+
       void main(){
         vec3 N=normalize(n), V=normalize(eye), R=reflect(-V,N);
-        float edge=pow(1.-max(0.,dot(N,V)),2.1);
+        float facing=clamp(dot(N,V),0.,1.);
+        float edge=pow(1.-facing,3.2);
         float light=max(0.,dot(N,normalize(vec3(-.45,.8,.4))));
+        vec2 uv=gl_FragCoord.xy*cropUV.xy+cropUV.zw;
+
+        // A thicker lens through the chest and flanks, almost clear at the
+        // extremities. Project the bent ray into the painting behind the hare.
+        float body=smoothstep(.18,.56,p.y)*(1.-smoothstep(.97,1.32,p.y));
+        float thickness=mix(.13,.54,body)*(.5+.5*facing);
+        vec3 ray=refract(-V,N,1./1.48);
+        vec2 shift=(ray.xy/max(.35,-ray.z)+V.xy/V.z)*thickness*focalLength/eye.z;
+        vec3 through=artwork(uv+shift,0.);
+        through.r=artwork(uv+.955*shift,0.).r;
+        through.b=artwork(uv+1.045*shift,0.).b;
+        vec3 reflection=artwork(uv+.23*R.xy,1.);
+        float brightness=dot(artwork(uv,3.),vec3(.2126,.7152,.0722));
+        float daylight=smoothstep(.08,.66,brightness);
+
+        // Deepen the glass just inside the rim. Keep some of the painting's
+        // saturated darks instead of adding a diffuse white coat over them.
+        vec3 glass=through*exp(-thickness*vec3(1.56,.67,.26))*(.72-.38*daylight);
+        glass+=env*.035+vec3(.001,.005,.021)+vec3(.002,.049,.125)*light;
+        glass+=reflection*(.075+.34*edge+.08*light);
+        glass*=mix(.12,1.,smoothstep(.24,.75,facing));
         float vein=sin(13.*p.y+7.*p.z+sin(12.*p.x+time)+2.*R.x);
         vec3 film=.5+.5*cos(vec3(0.,2.,4.)+R.y*5.+vein*1.8+time*.52);
-        float stripe=pow(.5+.5*sin(R.y*9.+vein+R.x*2.),10.);
-        vec3 c=vec3(.002,.008,.034)+vec3(.005,.08,.24)*light;
-        c+=env*(.04+.19*light)+film*film*(.025+.34*stripe);
-        c+=vec3(.035,.38,.85)*pow(max(0.,-R.x),5.);
-        c+=vec3(.01,.66,1.)*edge+vec3(.55,.86,1.)*pow(max(0.,R.y),18.);
-        float tips=max(smoothstep(.36,.86,p.y),smoothstep(.63,.78,p.x)*smoothstep(-.32,-.1,p.y));
-        float pulse=pow(.5+.5*cos(21.*p.y+vein*1.5-7.*time),9.);
-        c+=charge*vec3(.085,.44,.95)*(tips*1.65+edge+.42*pulse);
-        c=mix(c,film*(.35+stripe)+vec3(.95,.87,.74)*(edge+stripe)+c*.44,warp);
-        gl_FragColor=vec4(c*(1.-.48*rest),1.);
+        float band=pow(.5+.5*sin(R.y*9.+vein+R.x*2.),18.);
+        glass+=film*film*(.005+.31*band+.036*edge);
+
+        // Narrow specular streaks stay legible against the refracted image.
+        glass+=vec3(.035,.43,.91)*pow(max(0.,-R.x),10.);
+        glass+=vec3(.68,.95,1.)*pow(max(0.,R.y),42.);
+        glass+=vec3(.015,.76,1.)*edge*(1.28-.62*daylight);
+        float tips=max(smoothstep(1.32,1.9,p.y),smoothstep(.66,.84,p.x)*smoothstep(.59,.74,p.y));
+        float pulse=pow(.5+.5*cos(18.*p.y+vein-7.*time),6.);
+        glass+=charge*vec3(.085,.44,.95)*(tips*1.65+edge+.35*pulse);
+        glass=mix(glass,.55*glass+film*(.29+band)+vec3(.95,.87,.74)*(edge+.5*band),warp);
+
+        // Keep the depth of the sockets underneath the cut stones.
+        float clear=smoothstep(.13,.43,coat.b);
+        float glint=pow(max(0.,dot(R,normalize(vec3(-.52,.68,.5)))),38.);
+        vec3 c=mix(.38*coat,glass,clear)+vec3(.63,.87,1.)*glint;
+        gl_FragColor=vec4(c*(1.-.38*rest),1.);
+        #include <colorspace_fragment>
+      }`
+  });
+}
+
+// The stones share the glass capture. Their flat normals sample a different
+// reflection on each facet, with no timed sparkle or second canvas upload.
+export function cutCrystal(uniforms) {
+  return new T.ShaderMaterial({
+    vertexColors: true, uniforms,
+    vertexShader: `
+      varying vec3 normalView, eye, tint;
+      varying vec2 stoneXY;
+      void main(){
+        vec4 mv=modelViewMatrix*vec4(position,1.);
+        stoneXY=position.xy;
+        normalView=normalMatrix*normal;
+        eye=-mv.xyz;
+        tint=color;
+        gl_Position=projectionMatrix*mv;
+      }`,
+    fragmentShader: `
+      varying vec3 normalView, eye, tint;
+      varying vec2 stoneXY;
+      uniform sampler2D painting;
+      uniform vec4 cropUV;
+      uniform float focalLength,charge,warp,rest;
+      uniform vec3 env;
+      void main(){
+        vec3 N=normalize(normalView), V=normalize(eye), R=reflect(-V,N);
+        vec2 uv=gl_FragCoord.xy*cropUV.xy+cropUV.zw;
+        vec3 reflected=focalLength>0. ? texture2D(painting,uv+.27*R.xy,1.).rgb : env;
+        float fire=smoothstep(.02,.32,max(tint.r,tint.b));
+        float key=pow(max(0.,dot(R,normalize(vec3(-.46,.67,.58)))),14.);
+        float strip=pow(max(0.,dot(R,normalize(vec3(.68,.32,.57)))),26.);
+        float rim=pow(1.-clamp(dot(N,V),0.,1.),3.);
+        vec3 c=tint*(.74+.36*N.y+.25*charge+.38*warp);
+        c+=reflected*(.025+.32*fire)+vec3(.25,.77,1.)*rim*.36;
+        c+=vec3(.87,.97,1.)*(key+.76*strip)*(.05+1.65*fire);
+        // Both eyes have the same centre in the head's XY plane. A small
+        // catchlight crosses the dark table as the viewing angle changes.
+        vec2 iris=(stoneXY-vec2(-.280,.121))/vec2(.027,.022);
+        vec2 spot=iris-vec2(-.32,.32)-.17*R.xy;
+        float shine=exp(-14.*dot(spot,spot));
+        float depth=exp(-4.*dot(iris+vec2(0.,.72),iris+vec2(0.,.72)));
+        c+=vec3(.015,.26,.69)*depth+vec3(1.25,1.6,1.8)*shine;
+        gl_FragColor=vec4(c*(1.-.2*rest),1.);
         #include <colorspace_fragment>
       }`
   });
@@ -83,19 +174,10 @@ export function makeEffects(scene, bones) {
     sprite.position.set(x,y,z);
     return sprite;
   }
-  const tips = [glow(bones.Ear_L,0x75deff,.19,.46,.24), glow(bones.Ear_R,0x75deff,.19,.46,-.24)];
-  const tail = glow(bones.Tail,0x83eaff,.21,.25,0);
-  // Fill the loop in the scan with a luminous pearl, attached to its moving base.
-  const pearl = new T.Mesh(new T.SphereGeometry(.154,24,16), new T.ShaderMaterial({
-    vertexShader: `varying vec3 n; void main(){ n=normalMatrix*normal; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
-    fragmentShader: `varying vec3 n; void main(){
-      vec3 N=normalize(n);
-      float shine=pow(max(0.,dot(N,normalize(vec3(-.44,.58,.8)))),4.);
-      gl_FragColor=vec4(vec3(.09,.29,.61)+vec3(.72,.68,.4)*shine+vec3(.3,.6,.55)*pow(1.-abs(N.z),2.),1.);
-    }`
-  }));
-  pearl.position.set(.16,.21,0);
-  bones.Tail.add(pearl);
+  const tips = [glow(bones.Tip_L,0x75deff,.146,.325,.086), glow(bones.Tip_R,0x75deff,.146,.325,-.086)];
+  const tail = glow(bones.Tail,0x83eaff,.158,.104,0);
+  const hindPads = [bones.HindPad_L, bones.HindPad_R];
+  const forePads = [bones.ForePad_L, bones.ForePad_R];
   const shadow = new T.Mesh(new T.PlaneGeometry(2.1,2.6), new T.MeshBasicMaterial({
     map, color: 0x070c24, transparent: true, depthWrite: false }));
   shadow.rotation.x = -Math.PI/2;
@@ -147,14 +229,17 @@ export function makeEffects(scene, bones) {
     shadow.position.set(x,0,z);
     shadow.material.opacity = .88/(1+height*4);
     const step = Math.floor(m.stride);
-    if ((step !== lastStep && run > .25 && !m.flight) || m.impact === 1) {
-      for (const side of [-1,1]) {
+    const landing = m.impact === 1;
+    if ((step !== lastStep && run > .25 && m.state === 'run') || landing) {
+      ring.position.set(0,0,0);
+      for (const pad of landing ? forePads : hindPads) {
         const mark = prints[nextPrint++ % prints.length];
-        mark.position.set(x+side*.21,0.015,z+.49);
+        pad.getWorldPosition(mark.position);
+        mark.position.y = .015;
+        ring.position.addScaledVector(mark.position, .5);
         mark.material.opacity = .86;
         mark.scale.set(.42,.14,1);
       }
-      ring.position.set(x,0.01,z+.42);
     }
     lastStep = step;
     for (const mark of prints) {
