@@ -1,13 +1,14 @@
-// One clock for the painting, the gait and the chase camera. Distances are in zoom layers.
+// The painting sets travel and reach. The record sets the time of each landing.
 (() => {
   'use strict';
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const clamp = x => Math.max(0, Math.min(1, x));
   const ease = t => t * t * (3 - 2 * t);
   const motion = { state: 'run', charge: 0, steer: 0, follow: 0, pace: 1, stride: 0,
+    run: 0, drive: 0, drums: 0.6, accent: 0, step: false,
     gazeX: 0, gazeY: 0, time: 0, flight: 0, warp: 0, impact: 0, rest: 0, distance: 0, reduced: false };
-  let view, pressAt = null, lastInput = performance.now(), age = 0;
-  let targetX = 0, throttle = 1, power = 0;
+  let view, rhythm, pressAt = null, lastInput = performance.now(), age = 0;
+  let targetX = 0, throttle = 1, power = 0, duration = 0, recovery = 0.32;
   let gazeX = 0, gazeY = 0;
 
   function lookAtHand(x, y) {
@@ -49,8 +50,10 @@
     lastInput = performance.now();
     const held = (lastInput - pressAt) / 1000;
     pressAt = null;
+    // Power chooses the journey, not the starting pose. Keep the last drawn
+    // crouch on short taps too; update() releases it continuously in flight.
     power = held >= 0.34 ? clamp(held / 1.55) : 0;
-    motion.charge = power;
+    duration = rhythm.flightDuration(power > 0, window.organicAudio?.getPulse());
     enter(power ? 'warp' : 'jump');
   }
 
@@ -86,7 +89,7 @@
     let advance = 0;
     if (warp || m.state === 'jump') {
       const prev = m.flight;
-      m.flight = clamp(age / (warp ? 1.05 : 0.52));
+      m.flight = clamp(age / duration);
       if (warp) {
         advance = (ease(m.flight) - ease(prev)) * (1 + 0.65 * power);
         m.warp = Math.sin(Math.PI * m.flight);
@@ -94,10 +97,11 @@
       if (m.flight === 1) {
         m.flight = m.warp = 0;
         m.impact = 1;
+        recovery = rhythm.landingRecovery(window.organicAudio?.getPulse());
         enter('land');
       }
     } else if (m.state === 'land') {
-      m.impact = 1 - clamp(age / 0.32);
+      m.impact = 1 - clamp(age / recovery);
       if (!m.impact) enter('run');
     }
     if (pressAt === null) m.charge *= Math.exp(-dt * 5);
@@ -113,12 +117,7 @@
     if (!view) return;
     const m = motion;
     m.distance = delta;
-    const stride = m.stride;
-    const rate = Math.min(3.1, Math.sqrt(Math.abs(delta) / Math.max(dt, 0.001)) * 3.3);
-    m.stride += dt * rate * (m.flight ? 0.12 : 1);
-    if (Math.floor(stride) !== Math.floor(m.stride) && m.state === 'run' && !m.reduced) {
-      window.organicAudio?.rabbitFootfall?.(m.steer);
-    }
+    rhythm.advanceStride(m, dt, delta, window.organicAudio);
     view(m, dt, sample);
   }
 
@@ -127,8 +126,10 @@
     jump() { press(); release(); },
     getState: () => ({ ...motion, chargeLevel: motion.charge, ready: !!view })
   };
-  import('./rabbit-view.js').then(module => module.createView()).then(render => {
-    view = render;
-    lastInput = performance.now();
-  }).catch(error => console.warn('Rabbit unavailable; continuing with painting only.', error));
+  Promise.all([import('./rabbit-rhythm.js'), import('./rabbit-view.js').then(module => module.createView())])
+    .then(([clock, render]) => {
+      rhythm = clock;
+      view = render;
+      lastInput = performance.now();
+    }).catch(error => console.warn('Rabbit unavailable; continuing with painting only.', error));
 })();

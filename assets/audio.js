@@ -4,7 +4,10 @@
   // One-second slots cut from Orion's Belt at 0.475, 0.985, 4.46 and 22.748 s.
   const EB = 0, G = 1, BB = 2, KICK = 3;
   const NOTES = [BB, EB, G];
-  const BEAT = 0.5;
+  // Orion's Belt: 144 seconds, 288 half-second pulses. Hat peaks sit on
+  // the grid (median +2 ms); syncopated kicks are accents, not a new tempo.
+  const BPM = 120;
+  const BEAT = 60 / BPM;
   const EFFECT_LEVEL = 0.16;
 
   function createOrganicAudio() {
@@ -205,8 +208,22 @@
       }
     }
 
-    function rabbitFootfall(steer) {
-      if (!reducedMotion) playCue(KICK, 0.018, 0.5 + steer * 0.24, { rate: 1.8, duration: 0.13 });
+    // Read the transport, not AudioContext uptime. The record can start long
+    // after the painting, stall, loop or resume at a completely different time.
+    function getPulse() {
+      if (!enabled || !music || music.paused || music.seeking || music.readyState < 3 ||
+          audioCtx?.state !== "running" || !(music.playbackRate > 0)) return null;
+      const time = music.currentTime;
+      const beat = time / BEAT;
+      // Drums drop out for the intro, the eight-second break and the outro.
+      // Ease into the next downbeat rather than switching poses on the cut.
+      const ramp = t => Math.min(1, Math.max(0, t));
+      const drums = Math.max(ramp(time - 15) * ramp(65 - time), ramp(time - 71) * ramp(129 - time));
+      return { beat, rate: music.playbackRate / BEAT, drums };
+    }
+
+    function rabbitFootfall(steer, weight = 1) {
+      if (!reducedMotion) playCue(KICK, 0.018 * weight, 0.5 + steer * 0.24, { rate: 1.8, duration: 0.13 });
     }
 
     function updateAtmosphere(velocity, hold, hue) {
@@ -251,6 +268,8 @@
       triggerEcho,
       triggerGlideSpark,
       triggerRabbitState,
+      getPulse,
+      beatDuration: BEAT,
       rabbitFootfall,
       updateAtmosphere,
       updateRabbitPresence

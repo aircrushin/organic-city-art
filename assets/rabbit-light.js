@@ -83,7 +83,7 @@ export function makeEffects(scene, bones) {
     sprite.position.set(x,y,z);
     return sprite;
   }
-  const tips = [glow(bones.Ear_L,0x75deff,.19,.46,.24), glow(bones.Ear_R,0x75deff,.19,.46,-.24)];
+  const tips = [glow(bones.EarTip_L,0x75deff,.11,.23,.12), glow(bones.EarTip_R,0x75deff,.11,.23,-.12)];
   const tail = glow(bones.Tail,0x83eaff,.21,.25,0);
   // Fill the loop in the scan with a luminous pearl, attached to its moving base.
   const pearl = new T.Mesh(new T.SphereGeometry(.154,24,16), new T.ShaderMaterial({
@@ -113,7 +113,8 @@ export function makeEffects(scene, bones) {
     color: 0xb5faff, transparent: true, depthWrite: false }));
   ring.rotation.x = -Math.PI/2;
   scene.add(ring);
-  let lastStep = 0, nextPrint = 0;
+  let nextPrint = 0;
+  const hindFeet = [bones.BackFoot_L, bones.BackFoot_R];
   const dust = new T.BufferGeometry();
   const motes = Array.from({length: 320}, () => ({ a: Math.random()*Math.PI*2,
     r: 0.85 + Math.random()*6, z: Math.random()*20-14 }));
@@ -123,7 +124,7 @@ export function makeEffects(scene, bones) {
     transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
   cloud.frustumCulled = false;
   scene.add(cloud);
-  return (m, dt, rabbit, height, run) => {
+  return (m, dt, rabbit, height) => {
     const {x,z} = rabbit.position;
     const energy = m.charge + m.warp;
     for (const tip of tips) {
@@ -146,23 +147,23 @@ export function makeEffects(scene, bones) {
     });
     shadow.position.set(x,0,z);
     shadow.material.opacity = .88/(1+height*4);
-    const step = Math.floor(m.stride);
-    if ((step !== lastStep && run > .25 && !m.flight) || m.impact === 1) {
-      for (const side of [-1,1]) {
-        const mark = prints[nextPrint++ % prints.length];
-        mark.position.set(x+side*.21,0.015,z+.49);
-        mark.material.opacity = .86;
-        mark.scale.set(.42,.14,1);
-      }
-      ring.position.set(x,0.01,z+.42);
-    }
-    lastStep = step;
     for (const mark of prints) {
       mark.position.z += m.distance*9;
       mark.material.opacity *= Math.exp(-dt*3.4);
     }
+    if (!m.reduced && (m.step || m.impact === 1)) {
+      ring.position.set(0, 0, 0);
+      for (const foot of hindFeet) {
+        const mark = prints[nextPrint++ % prints.length];
+        foot.localToWorld(mark.position.set(-0.095, -0.335, 0));
+        mark.position.y = 0.015;
+        mark.material.opacity = m.impact === 1 ? 0.86 : 0.62 + 0.2 * m.accent;
+        mark.scale.set(.42,.14,1);
+        ring.position.addScaledVector(mark.position, 0.5);
+      }
+    }
     ring.scale.setScalar(.33+1.7*(1-m.impact));
-    ring.material.opacity = .72*m.impact;
+    ring.material.opacity = m.reduced ? 0 : .72*m.impact;
     gate.visible = m.state === 'warp' && !m.reduced;
     if (gate.visible) {
       gate.position.set(x,1.95,-5+12*m.flight);
