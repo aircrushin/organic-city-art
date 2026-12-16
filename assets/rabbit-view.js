@@ -47,7 +47,8 @@ function createExpression(b) {
 }
 
 export async function createView() {
-  const { scene: rabbit } = await new GLTFLoader().loadAsync(new URL('./rabbit.glb', import.meta.url).href);
+  // Keep this URL in sync with the fetch preload in index.html.
+  const { scene: rabbit } = await new GLTFLoader().loadAsync(new URL('./rabbit.glb?v=2', import.meta.url).href);
   const { bones, mesh } = fitRig(rabbit);
   mesh.material = crystal();
   const { uniforms } = mesh.material;

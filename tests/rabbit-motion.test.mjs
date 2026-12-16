@@ -95,12 +95,11 @@ test('a landing on beat 5½ leaves a full frame for beat 6, without shortening o
 });
 
 test('the original skinned paws plant on the beat, fold and clear the ground', async () => {
-  // Skip only browser texture decoding. Exercise the actual GLB, weights,
-  // hierarchy, skin transforms and floor compensation, not a joint proxy.
+  // Exercise the same texture-free GLB the browser loads, with its real
+  // mesh, weights, hierarchy, skin transforms and floor compensation.
   const bytes = await readFile(new URL('../assets/rabbit.glb', import.meta.url));
-  const loader = new GLTFLoader().register(parser => ({
-    name: 'geometryOnly', beforeRoot() { parser.json.materials = parser.json.materials.map(() => ({})); }
-  }));
+  assert.ok(bytes.length < 16_000_000, 'runtime GLB stays within its download budget');
+  const loader = new GLTFLoader();
   const { scene } = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), '');
   const { bones, mesh } = fitRig(scene);
   const gait = createGait(bones);
